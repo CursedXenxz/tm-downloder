@@ -75,7 +75,7 @@ pkg install -y python ffmpeg git
 pip install -U yt-dlp
 termux-setup-storage          # allow access to shared storage
 
-git clone https://github.com/tmfahad39/tm-downloder.git
+git clone https://github.com/CursedXenxz/tm-downloder.git
 cd tm-downloder
 
 cp tmdownloader.py ~/bin/
