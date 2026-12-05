@@ -1,4 +1,4 @@
-# TM DOWNLODER — terminal video downloader for Termux
+# CURSED DOWNLOADER — terminal video downloader for Termux
 
 An interactive, colorful terminal interface for [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 Paste a link, see the video's name, channel, length, views and every available
@@ -12,7 +12,7 @@ Twitch, SoundCloud, direct `.mp4`/`.m3u8` links, and more.
 
 ```
 ╔══════════════════════════════════════════════════════╗
-║ ▼  TM DOWNLODER  /  downloader                       ║
+║ ▼  CURSED DOWNLOADER  /  downloader                  ║
 ║ youtube · tiktok · instagram · x · reddit · more     ║
 ╚══════════════════════════════════════════════════════╝
   ● ready   folder ~/Download/VideoDownloads
@@ -75,8 +75,8 @@ pkg install -y python ffmpeg git
 pip install -U yt-dlp
 termux-setup-storage          # allow access to shared storage
 
-git clone https://github.com/CursedXenxz/tm-downloder.git
-cd tm-downloder
+git clone https://github.com/CursedXenxz/cursed-downloader.git
+cd cursed-downloader
 
 cp tmdownloader.py ~/bin/
 echo 'alias down="python3 ~/bin/tmdownloader.py"' >> ~/.bashrc

@@ -16,5 +16,5 @@ grep -q "alias down=" "$HOME/.bashrc" || \
   echo 'alias down="python3 ~/bin/tmdownloader.py"' >> "$HOME/.bashrc"
 
 echo
-echo "TM DOWNLODER installed. Run:  source ~/.bashrc && down"
+echo "CURSED DOWNLOADER installed. Run:  source ~/.bashrc && down"
 echo "Tip: run 'termux-setup-storage' once so downloads can go to shared storage."

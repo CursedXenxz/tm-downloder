@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TM DOWNLODER - an interactive download interface for yt-dlp (Termux-friendly).
+CURSED DOWNLOADER - an interactive download interface for yt-dlp (Termux-friendly).
 
 Run it any time with:
     python3 ~/bin/tmdownloader.py
@@ -244,7 +244,7 @@ def human_size(n: int) -> str:
 
 def banner(cfg: dict) -> None:
     print(top())
-    print(row(pink("▼") + "  " + accent("TM DOWNLODER") + soft("  /  downloader")))
+    print(row(pink("▼") + "  " + accent("CURSED DOWNLOADER") + soft("  /  downloader")))
     print(row(soft("youtube · tiktok · instagram · x · reddit · more")))
     print(bottom())
     folder = short_path(cfg["dest"])
