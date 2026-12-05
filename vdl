@@ -54,7 +54,7 @@ mkdir -p "$DEST" || {
   exit 1
 }
 
-args=(--paths "$DEST")
+args=(--paths "$DEST" --continue --retries 10 --fragment-retries 10 --concurrent-fragments 8)
 [[ $SINGLE -eq 1 ]] && args+=(--no-playlist)
 [[ ${EXTRA+x} ]] && args+=("${EXTRA[@]}")
 

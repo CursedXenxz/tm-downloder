@@ -8,6 +8,25 @@ Works on Termux (Android), Linux and macOS. Supports the 1800+ sites yt-dlp
 supports: YouTube, TikTok, Instagram, X/Twitter, Reddit, Facebook, Vimeo,
 Twitch, SoundCloud, direct `.mp4`/`.m3u8` links, and more.
 
+## What's new in v2.0.0
+
+- **Subtitles** — download and embed subtitles in videos (Settings 8/9;
+  default language pattern covers English + Bangla + everything else)
+- **Clipboard paste** — on Termux, a link in your clipboard is offered
+  automatically when a download starts
+- **Playlist picking** — after a playlist is previewed, download all of it
+  or only the items you choose (e.g. `1-3,5`)
+- **SponsorBlock** — optionally remove sponsor segments from YouTube videos
+- **Download history** — videos already downloaded are skipped automatically
+  (archive in `~/.config/vdl_archive.txt`, toggle in Settings)
+- **Faster downloads** — parallel fragments + retries, and aria2c is used
+  automatically when installed
+- **Self-update** — the banner shows the version, and *Update tools* now
+  also updates Cursed Downloader itself from this repo
+- **Container choice** — merge videos to mp4, mkv or webm (Settings 7)
+- Downloaded Files: open or delete entries **by number** — no more typing
+  exact filenames
+
 ## Screens
 
 ```
@@ -96,10 +115,13 @@ python3 tmdownloader.py
 ## Usage
 
 - Paste one URL per line; press Enter on an empty line to continue.
+  On Termux, a URL already in your clipboard is offered first.
 - Pick a **height** (`720`, `1080`, …) to cap resolution, `0` for best available,
   `f303` for an exact format id (from the table), or `c` to cancel. Use menu 2
   for audio only.
-- Multiple URLs and playlists are supported. Playlists are previewed up to 20 entries.
+- Multiple URLs and playlists are supported. Playlists are previewed up to 20
+  entries; after the preview you can download all of them or pick items
+  (`1-3,5`).
 - Ctrl+C is safe: yt-dlp can resume partial files when you run the same link again.
 
 ### Downloading only part of a video
@@ -144,11 +166,22 @@ Stored in `~/.config/vdl_ui.json`:
 | `single` | ignore playlist context of a video URL |
 | `cookies` | path to `cookies.txt` for private / age-restricted videos |
 | `extra` | extra yt-dlp flags, e.g. `--sleep-requests 1` |
+| `container` | merged video format: `mp4`, `mkv` or `webm` |
+| `subs` | download + embed subtitles in videos (on/off) |
+| `sub_lang` | subtitle language pattern, default `en.*,bn.*,all` |
+| `sponsorblock` | remove sponsor segments (on/off) |
+| `history` | skip already-downloaded videos via the archive (on/off) |
+| `aria2` | use aria2c as the external downloader when installed (on/off) |
 
 ## Notes
 
 - Colors are disabled automatically when output is piped or `NO_COLOR` is set.
-- `yt-dlp` changes often; if extraction breaks, run **Update tools** (menu 5).
+- With history on (the default), re-downloading the same video is skipped —
+  including time slices of it. Turn history off in Settings, or delete
+  `~/.config/vdl_archive.txt`, when you want a fresh copy.
+- `yt-dlp` changes often; if extraction breaks, run **Update tools** (menu 5) —
+  it also updates Cursed Downloader itself and keeps the old script as
+  `tmdownloader.py.bak`.
 - For long downloads on Android, use `termux-wake-lock` to prevent doze.
 - Only download content you own or have permission to save. Respect each site's
   terms of service and local copyright law.

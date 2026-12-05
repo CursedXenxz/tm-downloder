@@ -23,6 +23,8 @@ import termios
 import textwrap
 import tty
 import unicodedata
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
@@ -99,7 +101,11 @@ def row(content: str, width: int = W) -> str:
     return "║ " + ljust(content, limit) + "║"
 
 
+VERSION = "2.0.0"
+SELF_UPDATE_URL = ("https://raw.githubusercontent.com/CursedXenxz/"
+                   "cursed-downloader/main/tmdownloader.py")
 CONFIG_PATH = Path.home() / ".config" / "vdl_ui.json"
+ARCHIVE_PATH = Path.home() / ".config" / "vdl_archive.txt"
 DEFAULT_CONFIG = {
     "dest": str(Path.home() / "storage" / "shared" / "Download" / "VideoDownloads"),
     "quality": 0,          # 0 = best available
@@ -107,6 +113,12 @@ DEFAULT_CONFIG = {
     "single": False,       # True = ignore playlist context of a video URL
     "cookies": "",         # optional path to cookies.txt
     "extra": "",           # optional extra yt-dlp flags
+    "container": "mp4",    # mp4 / mkv / webm for merged video
+    "subs": False,         # download + embed subtitles (video mode)
+    "sub_lang": "en.*,bn.*,all",  # yt-dlp --sub-langs pattern
+    "sponsorblock": False, # remove sponsor segments (YouTube)
+    "history": True,       # skip videos already in the download archive
+    "aria2": True,         # use aria2c as external downloader when installed
 }
 
 
@@ -244,7 +256,7 @@ def human_size(n: int) -> str:
 
 def banner(cfg: dict) -> None:
     print(top())
-    print(row(pink("▼") + "  " + accent("CURSED DOWNLOADER") + soft("  /  downloader")))
+    print(row(pink("▼") + "  " + accent("CURSED DOWNLOADER") + soft(f"  /  v{VERSION}")))
     print(row(soft("youtube · tiktok · instagram · x · reddit · more")))
     print(bottom())
     folder = short_path(cfg["dest"])
@@ -262,19 +274,45 @@ def preflight() -> None:
     if not shutil.which("yt-dlp"):
         missing.append(("yt-dlp", [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"]))
     if not shutil.which("ffmpeg"):
-        missing.append(("ffmpeg", ["pkg", "install", "-y", "ffmpeg"]))
+        if shutil.which("pkg"):
+            missing.append(("ffmpeg", ["pkg", "install", "-y", "ffmpeg"]))
+        else:
+            print("  " + warn("! ffmpeg is not installed - install it with your "
+                              "system package manager (apt / brew / dnf)"))
     for name, command in missing:
         print("  " + warn(f"! {name} is not installed. Installing now..."))
-        result = subprocess.run(command, check=False)
+        try:
+            result = subprocess.run(command, check=False)
+        except OSError:
+            print(f"  Could not install {name}. Install it manually and try again.")
+            continue
         if result.returncode != 0:
             print(f"  Could not install {name}. Install it manually and try again.")
     print()
+
+
+def clipboard_url() -> str:
+    """Return the Termux clipboard contents when they look like a URL."""
+    if not shutil.which("termux-clipboard-get"):
+        return ""
+    try:
+        result = subprocess.run(["termux-clipboard-get"], capture_output=True,
+                                text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    text = result.stdout.strip()
+    return text if "://" in text else ""
 
 
 def collect_urls() -> list[str]:
     print("Paste one URL per line. Press Enter on an empty line when done.")
     print("(Tip: paste a playlist URL to grab the whole playlist.)")
     urls: list[str] = []
+    clip = clipboard_url()
+    if clip:
+        if ask(f"Use the link in your clipboard? {clip[:60]}", "y").lower() in ("y", "yes"):
+            urls.append(clip)
+            print("    added [1] from clipboard")
     while True:
         try:
             line = input("  > ").strip()
@@ -365,6 +403,43 @@ def probe_urls(cfg: dict, urls: list[str]) -> list[dict]:
         else:
             print(f"    got {found} item(s)")
     return infos
+
+
+def pick_playlist_items(infos: list[dict]) -> tuple[list[dict], list[str]] | None:
+    """When the probe returned a playlist, let the user keep only some items.
+
+    Returns (infos, urls) to download, or None when there is nothing to pick
+    (single videos / several unrelated URLs are downloaded as given).
+    """
+    playlist = [i for i in infos if i.get("playlist_id")]
+    if len(playlist) < 2 or len(playlist) != len(infos):
+        return None
+    answer = ask(f"Playlist with {len(playlist)} items - download all, "
+                 "or pick (e.g. 1-3,5)?", "all").strip().lower()
+    if answer in ("", "all", "a"):
+        return None
+    picked: list[int] = []
+    try:
+        for part in answer.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "-" in part:
+                start, end = part.split("-", 1)
+                picked.extend(range(int(start), int(end) + 1))
+            else:
+                picked.append(int(part))
+    except ValueError:
+        print("  could not read that selection - downloading all items")
+        return None
+    chosen = [playlist[n - 1] for n in sorted(set(picked)) if 1 <= n <= len(playlist)]
+    if not chosen:
+        print("  nothing matched that selection - downloading all items")
+        return None
+    urls = [i.get("webpage_url") or i.get("original_url") or i.get("url")
+            or i["_source"] for i in chosen]
+    print(f"  picked {len(chosen)} of {len(playlist)} items")
+    return chosen, urls
 
 
 def video_formats(info: dict) -> list[dict]:
@@ -582,6 +657,22 @@ def build_command(cfg: dict, mode: str, urls: list[str],
                   extra_flags: list[str] | None = None) -> list[str]:
     args = ["yt-dlp", "--paths", destination(cfg)]
 
+    # Reliability + speed: resume partial files, retry failed fragments, and
+    # fetch fragments in parallel. aria2c (when installed) replaces the
+    # parallel-fragment flag with its own multi-connection mode - except for
+    # time slices, which yt-dlp must cut itself.
+    args += ["--continue", "--retries", "10", "--fragment-retries", "10"]
+    slicing = bool(extra_flags) and "--download-sections" in extra_flags
+    if cfg.get("aria2", True) and not slicing and shutil.which("aria2c"):
+        args += ["--external-downloader", "aria2c",
+                 "--external-downloader-args", "aria2c:-x 8 -s 8 -k 1M"]
+    else:
+        args += ["--concurrent-fragments", "8"]
+    if cfg.get("history", True):
+        args += ["--download-archive", str(ARCHIVE_PATH)]
+    if cfg.get("sponsorblock"):
+        args += ["--sponsorblock-remove", "all"]
+
     if mode == "audio":
         audio_fmt = fmt_override or "ba/b"
         args += ["-f", audio_fmt, "-x", "--audio-format", cfg["audio_format"],
@@ -597,6 +688,13 @@ def build_command(cfg: dict, mode: str, urls: list[str],
                 args += ["-f", f"bv*[height<={cap}]+ba/b[height<={cap}]/bv*+ba/b"]
             else:
                 args += ["-f", "bv*+ba/b"]
+        container = cfg.get("container", "mp4")
+        if container in ("mp4", "mkv", "webm"):
+            args += ["--merge-output-format", container]
+        if cfg.get("subs"):
+            args += ["--write-subs", "--write-auto-subs",
+                     "--sub-langs", cfg.get("sub_lang") or "en.*,bn.*,all",
+                     "--embed-subs"]
         template = "%(title)s [%(id)s].%(ext)s"
 
     args += ["-o", template]
@@ -633,6 +731,9 @@ def download_flow(cfg: dict, prefer_audio: bool = False,
     else:
         for i, info in enumerate(infos, 1):
             show_details(info, i, len(infos), mode="audio" if show_audio else "video")
+        picked = pick_playlist_items(infos)
+        if picked is not None:
+            infos, urls = picked
 
     if ask_type:
         mode = ask_download_type(prefer_audio)
@@ -650,6 +751,10 @@ def download_flow(cfg: dict, prefer_audio: bool = False,
             return
 
     effective_cfg = dict(cfg)
+    if infos and all(i.get("playlist_id") for i in infos) and len(urls) == len(infos):
+        # URLs were replaced by hand-picked playlist entries: fetch each one
+        # on its own, never the whole playlist it came from.
+        effective_cfg["single"] = True
     fmt_override = None
     audio_label = "best available"
     if mode == "video":
@@ -685,7 +790,7 @@ def download_flow(cfg: dict, prefer_audio: bool = False,
     print("\n" + top(pink("ready to download")))
     if section:
         print(row(soft(" range    ") + good(section + ("  (exact cut)" if exact else ""))))
-    mode_text = "audio → " + effective_cfg["audio_format"] if mode == "audio" else "video + audio (mp4)"
+    mode_text = "audio → " + effective_cfg["audio_format"] if mode == "audio" else f"video + audio ({effective_cfg.get('container', 'mp4')})"
     print(row(soft(" mode     ") + accent(mode_text)))
     if mode == "video":
         detail = fmt_override if fmt_override else (
@@ -693,6 +798,10 @@ def download_flow(cfg: dict, prefer_audio: bool = False,
         print(row(soft(" quality  ") + good(detail)))
     else:
         print(row(soft(" quality  ") + good(audio_label)))
+    if mode == "video" and effective_cfg.get("subs"):
+        print(row(soft(" subs     ") + good(effective_cfg.get("sub_lang") or "on")))
+    if effective_cfg.get("sponsorblock"):
+        print(row(soft(" sponsor  ") + good("segments removed")))
     print(row(soft(" save to  ") + short_path(effective_cfg["dest"])))
     print(row(soft(" items    ") + str(len(urls))))
     print(bottom())
@@ -731,32 +840,38 @@ def show_files(cfg: dict) -> None:
     path = Path(destination(cfg))
     files = sorted((p for p in path.iterdir() if p.is_file()),
                    key=lambda p: p.stat().st_mtime, reverse=True)
+    shown = files[:15]
     print("\n" + top(pink(f"{len(files)} file(s)")))
     if not files:
         print(row(soft("nothing downloaded yet")))
     else:
-        for f in files[:15]:
-            print(row(good(f"{human_size(f.stat().st_size):>9}") + "  " + f.name[:38]))
+        for n, f in enumerate(shown, 1):
+            print(row(accent(f"{n:>2}") + " " +
+                      good(f"{human_size(f.stat().st_size):>9}") + "  " + f.name[:35]))
         if len(files) > 15:
             print(row(soft(f"… and {len(files) - 15} more")))
     print(bottom())
     print("\n  " + accent("『1』") + " open folder   " + accent("『2』") +
-          " delete a file   " + soft("『0』") + " back")
+          " open a file   " + accent("『3』") + " delete a file   " +
+          soft("『0』") + " back")
     choice = ask("choice", "0")
     if choice == "1":
         if shutil.which("termux-open"):
             subprocess.run(["termux-open", str(path)], check=False)
         else:
             print(f"  open this path in a file manager: {path}")
-    elif choice == "2":
-        name = ask("exact file name to delete (blank = cancel)")
-        if name:
-            target = path / name
-            if target.is_file():
+    elif choice in ("2", "3") and shown:
+        number = ask(f"file number (1-{len(shown)}, blank = cancel)")
+        if number.isdigit() and 1 <= int(number) <= len(shown):
+            target = shown[int(number) - 1]
+            if choice == "2":
+                if shutil.which("termux-open"):
+                    subprocess.run(["termux-open", str(target)], check=False)
+                else:
+                    print(f"  file: {target}")
+            elif ask(f"Delete {target.name}? (y/n)", "n").lower() in ("y", "yes"):
                 target.unlink()
                 print("deleted")
-            else:
-                print("file not found")
     ask("Press Enter to continue")
 
 
@@ -771,6 +886,17 @@ def settings(cfg: dict) -> None:
         print(row(f" {accent('4')}  single   " + single))
         print(row(f" {accent('5')}  cookies  " + (cfg["cookies"] or soft("none"))))
         print(row(f" {accent('6')}  extra    " + (cfg["extra"] or soft("none"))))
+        print(row(f" {accent('7')}  container " + cfg.get("container", "mp4")))
+        subs = "on" if cfg.get("subs") else "off"
+        print(row(f" {accent('8')}  subtitles " + subs +
+                  (soft(" (" + cfg.get("sub_lang", "") + ")") if cfg.get("subs") else "")))
+        print(row(f" {accent('9')}  sub lang  " + cfg.get("sub_lang", "en.*,bn.*,all")))
+        spon = "remove" if cfg.get("sponsorblock") else "off"
+        print(row(f" {accent('10')} sponsor  " + spon))
+        hist = "on" if cfg.get("history", True) else "off"
+        print(row(f" {accent('11')} history  " + hist + soft(" (skip downloaded)")))
+        aria = "on" if cfg.get("aria2", True) else "off"
+        print(row(f" {accent('12')} aria2c   " + aria + soft(" (fast downloads)")))
         print(row(f" {soft('0')}  back"))
         print(bottom())
         choice = ask("choice", "0")
@@ -790,6 +916,24 @@ def settings(cfg: dict) -> None:
             cfg["cookies"] = ask("path to cookies.txt (blank = none)", cfg["cookies"])
         elif choice == "6":
             cfg["extra"] = ask("extra flags e.g. --sleep-requests 1", cfg["extra"])
+        elif choice == "7":
+            value = ask("container (mp4/mkv/webm)", cfg.get("container", "mp4"))
+            cfg["container"] = value.lower() if value.lower() in ("mp4", "mkv", "webm") else "mp4"
+        elif choice == "8":
+            cfg["subs"] = ask("download + embed subtitles? (y/n)",
+                              "y" if cfg.get("subs") else "n").lower() in ("y", "yes")
+        elif choice == "9":
+            value = ask("subtitle languages (yt-dlp pattern)", cfg.get("sub_lang", "en.*,bn.*,all"))
+            cfg["sub_lang"] = value or "en.*,bn.*,all"
+        elif choice == "10":
+            cfg["sponsorblock"] = ask("remove sponsor segments? (y/n)",
+                                      "y" if cfg.get("sponsorblock") else "n").lower() in ("y", "yes")
+        elif choice == "11":
+            cfg["history"] = ask("skip already-downloaded videos? (y/n)",
+                                 "y" if cfg.get("history", True) else "n").lower() in ("y", "yes")
+        elif choice == "12":
+            cfg["aria2"] = ask("use aria2c when installed? (y/n)",
+                               "y" if cfg.get("aria2", True) else "n").lower() in ("y", "yes")
         elif choice == "0":
             break
         else:
@@ -799,11 +943,52 @@ def settings(cfg: dict) -> None:
         print("saved")
 
 
+def self_update() -> None:
+    """Replace this script with the latest one from GitHub, after a syntax check."""
+    print("  " + pink("↻") + " checking for a Cursed Downloader update...")
+    try:
+        with urllib.request.urlopen(SELF_UPDATE_URL, timeout=30) as response:
+            text = response.read().decode("utf-8")
+    except (OSError, urllib.error.URLError, UnicodeDecodeError) as exc:
+        print(f"  ! could not check for an update: {exc}")
+        return
+    match = re.search(r'^VERSION = "([^"]+)"', text, re.MULTILINE)
+    remote = match.group(1) if match else None
+    if not remote or "CURSED DOWNLOADER" not in text:
+        print("  ! the downloaded file does not look like Cursed Downloader - skipped")
+        return
+    if remote == VERSION:
+        print(f"  already up to date (v{VERSION})")
+        return
+    try:
+        compile(text, "tmdownloader.py", "exec")
+    except SyntaxError as exc:
+        print(f"  ! the new version has a syntax error ({exc}) - skipped")
+        return
+    target = Path(__file__).resolve()
+    backup = target.with_suffix(".py.bak")
+    try:
+        backup.write_bytes(target.read_bytes())
+        staging = target.with_suffix(".py.new")
+        staging.write_text(text)
+        staging.replace(target)
+    except OSError as exc:
+        print(f"  ! could not install the update: {exc}")
+        return
+    print("  " + good(f"✓ updated v{VERSION} -> v{remote} "
+                      f"(old version kept as {backup.name}) - restart the app"))
+
+
 def update_tools() -> None:
     print("\n  " + pink("↻") + " updating yt-dlp...")
     subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"], check=False)
-    print("  " + pink("↻") + " updating ffmpeg...")
-    subprocess.run(["pkg", "upgrade", "-y", "ffmpeg"], check=False)
+    if shutil.which("pkg"):
+        print("  " + pink("↻") + " updating ffmpeg...")
+        subprocess.run(["pkg", "upgrade", "-y", "ffmpeg"], check=False)
+    else:
+        print("  " + soft("ffmpeg update skipped - 'pkg' is only on Termux; "
+                          "use your system package manager"))
+    self_update()
     ask("Press Enter to continue")
 
 
